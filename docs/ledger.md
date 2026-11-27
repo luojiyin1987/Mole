@@ -64,7 +64,8 @@ All are published with `--latest=false`; `releases/latest` stays a macOS tag. Re
 
 ## Measurements (2026-11-27)
 
-- A local Bun cache fixture held 300 package folders with one 4 KiB file each. Three dry runs took 2.260 s median with one `du` per package. One `du` for all eligible packages took 1.459 s median. Both runs printed the same result. Every rule now sizes its children in one `du` walk, which also counts a hardlink shared by two children once.
+- A local Bun cache fixture held 300 package folders with one 4 KiB file each. Three complete dry runs took 2.260 s median with one `du` per package. One `du` for all packages took 1.459 s median. Both runs printed the same result. This timing includes child safety checks.
+- An isolated `du` test used 300 folders with one new 4 KiB file each. Three runs of 300 `/usr/bin/du -skx` calls took 0.280 s median. One `/usr/bin/du -skxc --files0-from=-` call took 0.005 s median. This timing excludes shell rule checks. The CPU was an AMD Ryzen 7 8745HS. The system ran Ubuntu 24.04.2 LTS on ext4. The command was GNU coreutils `du` 9.4. The test created its folders under `/home/luo` on `/dev/sdd`. Another `du` implementation can give different results.
 
 ## Install channels (researched 2026-11-02)
 

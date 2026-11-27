@@ -72,6 +72,98 @@ make_cache() {
     [ "$(wc -l < "$HOME/du.log")" -eq 1 ]
 }
 
+@test "batch sizing counts a hardlink shared by two children once" {
+    local root="$HOME/.bun/install/cache" expected
+    make_cache "$root/first"
+    mkdir -p "$root/second/entry"
+    ln "$root/first/entry/blob" "$root/second/entry/blob"
+    expected=$(printf '%s\0' "$root/first" "$root/second" | /usr/bin/du -skxc --files0-from=- | tail -n 1)
+    expected="${expected%%[[:space:]]*}"
+
+    mole_run clean 'mole_paths_kb "$HOME/.bun/install/cache/first" "$HOME/.bun/install/cache/second"'
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$output" = "$expected" ]
+}
+
+@test "failed batch sizing falls back to per-path sizing and logs the failure" {
+    local root="$HOME/.bun/install/cache" expected
+    make_cache "$root/first"
+    make_cache "$root/second"
+    expected=$(( $(/usr/bin/du -skx -- "$root/first" | cut -f1) + $(/usr/bin/du -skx -- "$root/second" | cut -f1) ))
+    fake_command du '
+        if [[ " $* " == *" --files0-from=- "* ]]; then
+            cat > /dev/null
+            printf "batch\n" >> "$HOME/du.log"
+            exit 1
+        fi
+        exec /usr/bin/du "$@"'
+
+    mole_run clean '
+        MO_DEBUG=1
+        DRY_RUN=true
+        rule_owner_state() { return 1; }
+        group_begin "Bun install cache"
+        clean_rule_collect "Bun install cache" "$HOME/.bun/install/cache" "bun,bunx"
+        printf "RESULT %s %s\n" "$G_KB" "$G_COUNT"'
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"Batch size measurement failed; falling back to per-path measurement"* ]] || return 1
+    [[ "$output" == *"RESULT $expected 2"* ]] || { echo "$output"; return 1; }
+    [ "$(wc -l < "$HOME/du.log")" -eq 1 ]
+}
+
+@test "zero from a successful batch walk is not a measurement failure" {
+    local root="$HOME/.bun/install/cache"
+    make_cache "$root/first"
+    fake_command du 'cat > /dev/null; printf "0\ttotal\n"'
+
+    mole_run clean 'MO_DEBUG=1; mole_rule_paths_kb "$HOME/.bun/install/cache/first"'
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$output" = 0 ]
+}
+
+@test "malformed batch output falls back to per-path sizing" {
+    local root="$HOME/.bun/install/cache" expected
+    make_cache "$root/first"
+    expected=$(/usr/bin/du -skx -- "$root/first" | cut -f1)
+    fake_command du '
+        if [[ " $* " == *" --files0-from=- "* ]]; then
+            cat > /dev/null
+            printf "unknown\ttotal\n"
+        else
+            exec /usr/bin/du "$@"
+        fi'
+
+    mole_run clean 'MO_DEBUG=1; mole_rule_paths_kb "$HOME/.bun/install/cache/first"'
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"Batch size measurement failed; falling back to per-path measurement"* ]] || return 1
+    [[ "$output" == *"$expected" ]] || return 1
+}
+
+@test "failed removals use one batch walk for remaining hardlinks" {
+    local root="$HOME/.bun/install/cache" expected
+    make_cache "$root/first"
+    mkdir -p "$root/second/entry"
+    ln "$root/first/entry/blob" "$root/second/entry/blob"
+    make_cache "$root/third"
+    expected=$(/usr/bin/du -skx -- "$root/third" | cut -f1)
+    mole_run clean '
+        rm() {
+            case "${@: -1}" in
+                */first | */second) return 1 ;;
+            esac
+            command rm "$@"
+        }
+        rule_owner_state() { return 1; }
+        group_begin "Bun install cache"
+        clean_rule_collect "Bun install cache" "$HOME/.bun/install/cache" "bun,bunx"
+        printf "RESULT %s %s\n" "$G_KB" "$G_COUNT"'
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"RESULT $expected 1"* ]] || { echo "$output"; return 1; }
+    [ -f "$root/first/entry/blob" ]
+    [ -f "$root/second/entry/blob" ]
+    [ ! -e "$root/third" ]
+}
+
 @test "a Flatpak app cache waits for flatpak to say the app is not running" {
     make_cache "$HOME/.var/app/org.test.App/cache"
     fake_command flatpak '[[ "$1" == ps ]] && echo org.test.App'
